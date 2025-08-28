@@ -172,6 +172,3 @@ if st.session_state.form_submitted:
         file_name="report.txt",
         icon=":material/download:",
         )
-    
-
-# <-------------- End of the Work Flow --------------->

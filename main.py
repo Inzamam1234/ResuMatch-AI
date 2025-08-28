@@ -1,0 +1,177 @@
+import streamlit as st                            # For Web Interface (Front-End)
+from pdfminer.high_level import extract_text      # To Extract Text from Resume PDF
+import os
+os.environ['TRANSFORMERS_CACHE'] = 'D:/huggingface_cache'  # Setting Cache Directory for HuggingFace Models
+from sentence_transformers import SentenceTransformer      # To generate Embeddings of text
+from sklearn.metrics.pairwise import cosine_similarity     # To get Similarity Score of Resume and Job Description
+from groq import Groq                             # API to use LLM's
+import re                                         # To perform Regular Expression Functions
+from dotenv import load_dotenv                    # Loading API Key from .env file
+import os
+
+
+# Load environment variables from .env
+load_dotenv()
+
+# Fetch the key from the environment
+api_key = os.getenv("GROQ_API_KEY")
+
+
+#  Session States to store values 
+if "form_submitted" not in st.session_state:
+    st.session_state.form_submitted = False
+
+if "resume" not in st.session_state:
+    st.session_state.resume=""
+
+if "job_desc" not in st.session_state:
+    st.session_state.job_desc=""
+
+
+
+# Title of the Project, change according to your style
+st.title("ResuMatch AI")
+st.subheader("AI-Powered Resume Analyzer and Job Description Matcher")
+
+# Function to extract text from PDF
+def extract_pdf_text(uploaded_file):
+    try:
+        extracted_text = extract_text(uploaded_file)
+        return extracted_text
+    except Exception as e:
+        st.error(f"Error extracting text from PDF: {str(e)}")
+        return "Could not extract text from the PDF file."
+
+
+# Function to calculate similarity 
+def calculate_similarity_bert(text1, text2):
+    ats_model = SentenceTransformer('sentence-transformers/all-mpnet-base-v2')      # Use BERT or SBERT or any model you want
+    # Encode the texts directly to embeddings
+    embeddings1 = ats_model.encode([text1])
+    embeddings2 = ats_model.encode([text2])
+    
+    # Calculating cosine similarity without adding an extra list layer
+    similarity = cosine_similarity(embeddings1, embeddings2)[0][0]
+    return similarity
+
+
+def get_report(resume,job_desc):
+    client = Groq(api_key=api_key)
+
+    prompt=f"""
+    # Context:
+    - You are an AI Resume Analyzer, you will be given Candidate's resume and Job Description of the role he is applying for.
+
+    # Instruction:
+    -First, extract the skills from the candidate's resume and compare them with the required skills in the job description.
+    -Highlight the matching skills and clearly mention the gaps (missing or weak skills).
+    -For every evaluation point (skills, experience, education, certifications, projects, etc.):
+    -Give a score out of 5 at the beginning of each point.
+    -Use ✅ if it aligns with the JD and explain why.
+    -Use ❌ if it does not align and explain why.
+    -Use ⚠️ if it’s unclear or partially matching and explain why.
+    -After analyzing all points, conclude whether the candidate is eligible for the mentioned job role or not.
+    -Provide Suggestions to improve the resume, including missing skills, certifications, or project experiences that can increase the chances of selection.
+    -Share necessary resources and links (courses, documentation, tutorials, certifications, etc.) that the candidate can use to improve and align with the job role.
+
+    # Inputs:
+    Candidate Resume: {resume}
+    ---
+    Job Description: {job_desc}
+
+    # Output:
+    -Extracted skills from resume vs required skills from JD with gaps highlighted.
+    -Each point should include a score (example: 3/5) with relevant emoji and detailed explanation.
+    -A final eligibility conclusion (Eligible / Not Eligible / Partially Eligible).
+    -Suggestions to improve your resume: with actionable steps.
+    -Provide resources and links to help the candidate bridge the skill/experience gap.
+    """
+
+    chat_completion = client.chat.completions.create(
+        messages=[{"role": "user", "content": prompt}],
+        model="llama-3.3-70b-versatile",
+    )
+    return chat_completion.choices[0].message.content
+
+def extract_scores(text):
+    # Regular expression pattern to find scores in the format x/5, where x can be an integer or a float
+    pattern = r'(\d+(?:\.\d+)?)/5'
+    # Find all matches in the text
+    matches = re.findall(pattern, text)
+    # Convert matches to floats
+    scores = [float(match) for match in matches]
+    return scores
+
+
+# Displays Form only if the form is not submitted
+if not st.session_state.form_submitted:
+    with st.form("my_form"):
+
+        # Taking input a Resume (PDF) file 
+        resume_file = st.file_uploader(label="Upload your Resume/CV in PDF format", type="pdf")
+
+        # Taking input Job Description
+        st.session_state.job_desc = st.text_area("Enter the Job Description of the role you are applying for:",placeholder="Job Description...")
+
+        # Form Submission Button
+        submitted = st.form_submit_button("Analyze")
+        if submitted:
+
+            #  Allow only if Both Resume and Job Description are Submitted
+            if st.session_state.job_desc and resume_file:
+                st.info("Extracting Information")
+
+                st.session_state.resume = extract_pdf_text(resume_file)      # Calling the function to extract text from Resume
+
+                st.session_state.form_submitted = True
+                st.rerun()                 # Refresh the page to close the form and give results
+
+            # Donot allow if not uploaded
+            else:
+                st.warning("Please Upload both Resume and Job Description to analyze")
+
+
+if st.session_state.form_submitted:
+    score_place = st.info("Generating Scores and Matching Resume X Job Description...")
+
+    # Call the function to get ATS Score
+    ats_score = calculate_similarity_bert(st.session_state.resume,st.session_state.job_desc)
+
+    col1,col2 = st.columns(2,border=True)
+    with col1:
+        st.write("Few ATS uses this score to shortlist candidates, Similarity Score:")
+        st.subheader(str(ats_score))
+
+    # Call the function to get the Analysis Report from LLM (Groq)
+    report = get_report(st.session_state.resume,st.session_state.job_desc)
+
+    # Calculate the Average Score from the LLM Report
+    report_scores = extract_scores(report)                 # Example : [3/5, 4/5, 5/5,...]
+    avg_score = sum(report_scores) / (5*len(report_scores))  # Example: 2.4
+
+
+    with col2:
+        st.write("Total Average score according to our AI report:")
+        st.subheader(str(avg_score))
+    score_place.success("Scores generated successfully!")
+
+
+    st.subheader("AI Generated Analysis Report:")
+
+    # Displaying Report 
+    st.markdown(f"""
+            <div style='text-align: left; background-color: #ffffff; color: #000000; padding: 10px; border-radius: 10px; margin: 5px 0;'>
+                {report}
+            </div>
+            """, unsafe_allow_html=True)
+    
+    # Download Button
+    st.download_button(
+        label="Download Report",
+        data=report,
+        file_name="report.txt",
+        icon=":material/download:",
+        )
+    
+
+# <-------------- End of the Work Flow --------------->
